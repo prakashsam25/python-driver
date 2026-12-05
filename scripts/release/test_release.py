@@ -117,7 +117,9 @@ class MetadataTests(unittest.TestCase):
     def test_prepared_version_is_preserved_without_rewriting_files(self):
         with self.source() as root:
             release.prepare_metadata(root, "3.29.14", "2026-11-05")
-            before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            before = {
+                p: p.read_bytes() for p in root.rglob("*") if p.is_file()
+            }
             self.assertEqual(
                 release.prepare_metadata(root, "3.29.14", "2026-12-02"),
                 "2026-11-05",
@@ -145,28 +147,46 @@ class MetadataTests(unittest.TestCase):
                 release.prepare_metadata(root, "3.29.14", "2026-11-05")
                 changelog = root / "CHANGELOG.rst"
                 changelog.write_text(
-                    changelog.read_text().replace("* Fixed an issue.", marker + " ")
+                    changelog.read_text().replace(
+                        "* Fixed an issue.", marker + " "
+                    )
                 )
-                with self.assertRaisesRegex(release.Invalid, "notes are empty"):
+                with self.assertRaisesRegex(
+                    release.Invalid, "notes are empty"
+                ):
                     release.prepare_metadata(root, "3.29.14", "2026-12-02")
 
     def test_plain_text_notes_survive_preparation_and_revalidation(self):
         with self.source() as root:
             changelog = root / "CHANGELOG.rst"
-            changelog.write_text(changelog.read_text().replace(
-                "Bug Fixes\n---------\n* Fixed an issue.", "Fix the connection issue (#123)."))
+            changelog.write_text(
+                changelog.read_text().replace(
+                    "Bug Fixes\n---------\n* Fixed an issue.",
+                    "Fix the connection issue (#123).",
+                )
+            )
             release.prepare_metadata(root, "3.29.14", "2026-11-05")
-            before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-            self.assertEqual(release.prepare_metadata(root, "3.29.14", "2026-12-02"),
-                             "2026-11-05")
+            before = {
+                p: p.read_bytes() for p in root.rglob("*") if p.is_file()
+            }
+            self.assertEqual(
+                release.prepare_metadata(root, "3.29.14", "2026-12-02"),
+                "2026-11-05",
+            )
             self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def test_empty_current_section_cannot_borrow_four_part_release_notes(self):
         with self.source() as root:
             release.prepare_metadata(root, "3.29.14", "2026-11-05")
             changelog = root / "CHANGELOG.rst"
-            changelog.write_text(changelog.read_text().replace("* Fixed an issue.", "").replace(
-                "3.29.13\n=======\n2026-11-02", "3.24.7.1\n========\n2026-11-02\n\nOld notes."))
+            changelog.write_text(
+                changelog.read_text()
+                .replace("* Fixed an issue.", "")
+                .replace(
+                    "3.29.13\n=======\n2026-11-02",
+                    "3.24.7.1\n========\n2026-11-02\n\nOld notes.",
+                )
+            )
             with self.assertRaisesRegex(release.Invalid, "notes are empty"):
                 release.prepared_metadata_date(root, "3.29.14")
 
@@ -187,11 +207,16 @@ class MetadataTests(unittest.TestCase):
             ("docs/conf.py", "    '3.29.14-scylla',\n", ""),
             ("docs/installation.rst", '"3.29.14"', '"3.29.13"'),
         ):
-            with self.subTest(filename=filename, old=old), self.source() as root:
+            with (
+                self.subTest(filename=filename, old=old),
+                self.source() as root,
+            ):
                 release.prepare_metadata(root, "3.29.14", "2026-11-05")
                 target = root / filename
                 target.write_text(target.read_text().replace(old, new))
-                before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+                before = {
+                    p: p.read_bytes() for p in root.rglob("*") if p.is_file()
+                }
                 with self.assertRaises(release.Invalid):
                     release.prepare_metadata(root, "3.29.14", "2026-12-02")
                 self.assertEqual(before, {p: p.read_bytes() for p in before})
@@ -435,7 +460,9 @@ class GuardTests(unittest.TestCase):
 # Keep expensive disposable key generation in the existing signing fixture.
 class SignedStateTests(test_signing.SigningFixture):
     @contextmanager
-    def prepared(self, ref="refs/heads/master", already_prepared=False, tags=()):
+    def prepared(
+        self, ref="refs/heads/master", already_prepared=False, tags=()
+    ):
         with self.repository() as directory:
             metadata_fixture(Path.cwd())
             if already_prepared:
@@ -467,7 +494,9 @@ class SignedStateTests(test_signing.SigningFixture):
                 patch.object(release, "blockers"),
                 patch.object(release, "pypi", return_value=None),
                 patch.object(release, "restore", return_value=False),
-                patch.object(release, "remote_ref", return_value=None) as remote,
+                patch.object(
+                    release, "remote_ref", return_value=None
+                ) as remote,
             ):
                 release.prepare(candidate, "3.29.14")
                 remote.assert_called_once_with("refs/tags/3.29.14-scylla")
@@ -492,9 +521,13 @@ class SignedStateTests(test_signing.SigningFixture):
                     shutil.copyfile(wheel, destination)
             yield directory, candidate, builds
 
-    def test_maintenance_release_retains_prepared_tree_without_branch_identity(self):
+    def test_maintenance_release_retains_prepared_tree_without_branch_identity(
+        self,
+    ):
         ref = "refs/heads/branch-3.29.x"
-        with self.prepared(ref=ref, already_prepared=True, tags=("3.30.0-scylla",)) as (
+        with self.prepared(
+            ref=ref, already_prepared=True, tags=("3.30.0-scylla",)
+        ) as (
             directory,
             candidate,
             builds,
@@ -504,7 +537,8 @@ class SignedStateTests(test_signing.SigningFixture):
             self.assertEqual(info["date"], "2026-11-05")
             self.assertEqual(info["version"], "3.29.14")
             self.assertEqual(
-                info["tree"], release.git("rev-parse", info["baseline"] + "^{tree}")
+                info["tree"],
+                release.git("rev-parse", info["baseline"] + "^{tree}"),
             )
             state_dir = directory / "signed-state"
             release.create_signed(candidate, builds, state_dir)
@@ -525,7 +559,9 @@ class SignedStateTests(test_signing.SigningFixture):
             self.assertNotIn("ref", release.verify_state(state_dir))
 
     def test_maintenance_release_cannot_repeat_a_newer_patch(self):
-        with self.assertRaisesRegex(release.Invalid, "increase existing releases"):
+        with self.assertRaisesRegex(
+            release.Invalid, "increase existing releases"
+        ):
             with self.prepared(
                 ref="refs/heads/branch-3.29.x", tags=("3.29.15-scylla",)
             ):

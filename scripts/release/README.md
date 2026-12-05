@@ -38,7 +38,12 @@ publication until its publisher registration and branch bypass are configured.
    publisher verifies the successful queue run, exact artifact ID, source tree,
    signatures, and commit identity. Separate jobs push the retained tag,
    upload missing PyPI files, publish the immutable GitHub release, and deploy
-   the retained docs. They do not rebuild or sign again.
+   the retained docs. They do not rebuild or sign again. Release documentation
+   is retained under its version tag directory, such as `3.29.14-scylla/`.
+   Deployment updates only that directory on the current `gh-pages` tree;
+   other versions, `stable/`, branch docs, redirects and shared site files stay
+   unchanged. Shared aliases and redirects remain the master docs publisher's
+   responsibility. Both publishers share the `docs-pages` deployment lock.
 
 Publisher preflight runs from trusted base-branch code in `release-publish.yml`,
 using the same workflow filename and environment as publication. PR CI dispatches

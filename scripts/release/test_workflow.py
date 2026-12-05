@@ -228,76 +228,153 @@ class StagedWorkflowTests(unittest.TestCase):
         with patch.object(sys.modules[__name__], "WORKFLOW", workflow):
             for rehearsal in (False, True):
                 required = ["candidate", "publisher-ready", "docs"] + (
-                    ["rehearsal-packages"] if rehearsal else ["packages", "integration"])
+                    ["rehearsal-packages"]
+                    if rehearsal
+                    else ["packages", "integration"]
+                )
                 values = {"inputs.rehearsal": rehearsal}
-                values.update({f"needs.{name}.result": "success" if name in required else "skipped"
-                               for name in ("candidate", "publisher-ready", "docs", "packages", "integration",
-                                            "rehearsal-packages")})
+                values.update(
+                    {
+                        f"needs.{name}.result": "success"
+                        if name in required
+                        else "skipped"
+                        for name in (
+                            "candidate",
+                            "publisher-ready",
+                            "docs",
+                            "packages",
+                            "integration",
+                            "rehearsal-packages",
+                        )
+                    }
+                )
                 self.assertTrue(gate("validation", values))
                 self.assertFalse(gate("validation", values, cancelled=True))
                 for dependency in required:
                     for result in ("failure", "cancelled", "skipped"):
-                        with self.subTest(rehearsal=rehearsal, dependency=dependency, result=result):
-                            self.assertFalse(gate("validation", {
-                                **values, f"needs.{dependency}.result": result,
-                            }))
+                        with self.subTest(
+                            rehearsal=rehearsal,
+                            dependency=dependency,
+                            result=result,
+                        ):
+                            self.assertFalse(
+                                gate(
+                                    "validation",
+                                    {
+                                        **values,
+                                        f"needs.{dependency}.result": result,
+                                    },
+                                )
+                            )
             self.assertIn("needs: validation", job_source("finalize"))
             # Explicit status guards also override GitHub's default success()
             # check on intentionally skipped ancestors in either build mode.
-            for job, dependency in (("finalize", "validation"), ("publish", "finalize")):
+            for job, dependency in (
+                ("finalize", "validation"),
+                ("publish", "finalize"),
+            ):
                 self.assertIn("!cancelled()", job_source(job))
                 for result in ("success", "failure", "skipped", "cancelled"):
-                    self.assertEqual(gate(job, {f"needs.{dependency}.result": result}),
-                                     result == "success")
-                    self.assertFalse(gate(job, {f"needs.{dependency}.result": result},
-                                          cancelled=True))
+                    self.assertEqual(
+                        gate(job, {f"needs.{dependency}.result": result}),
+                        result == "success",
+                    )
+                    self.assertFalse(
+                        gate(
+                            job,
+                            {f"needs.{dependency}.result": result},
+                            cancelled=True,
+                        )
+                    )
             finalizer = job_source("finalize")
-            self.assertLess(finalizer.index("restore-signed"), finalizer.index('stages.py" seal'))
-            self.assertLess(finalizer.index("name: release-signed"), finalizer.index('stages.py" land'))
-            for name in ("candidate", "publisher-ready", "packages", "integration", "rehearsal-packages", "docs", "validation"):
+            self.assertLess(
+                finalizer.index("restore-signed"),
+                finalizer.index('stages.py" seal'),
+            )
+            self.assertLess(
+                finalizer.index("name: release-signed"),
+                finalizer.index('stages.py" land'),
+            )
+            for name in (
+                "candidate",
+                "publisher-ready",
+                "packages",
+                "integration",
+                "rehearsal-packages",
+                "docs",
+                "validation",
+            ):
                 source = job_source(name)
                 self.assertNotIn("secrets.GPG_", source)
                 self.assertNotIn("secrets.PUBLISHER_TOKEN", source)
 
-    def test_post_merge_publication_uses_original_artifact_without_build_or_signing(self):
+    def test_publication_reuses_artifact_without_build_or_signing(self):
         workflow = WORKFLOW.with_name("release-publish.yml")
         with patch.object(sys.modules[__name__], "WORKFLOW", workflow):
             for name in ("handoff", "tag", "pypi", "github", "docs"):
                 with self.subTest(job=name):
                     source = job_source(name)
-                    self.assertIn("artifact-ids: ${{ inputs.artifact-id }}", source)
+                    self.assertIn(
+                        "artifact-ids: ${{ inputs.artifact-id }}", source
+                    )
                     self.assertIn("run-id: ${{ inputs.producer-run }}", source)
                     self.assert_publication_has_no_build_or_signing(source)
+
+    def test_release_docs_use_version_scoped_deployment_and_shared_lock(self):
+        workflow = WORKFLOW.with_name("release-publish.yml")
+        with patch.object(sys.modules[__name__], "WORKFLOW", workflow):
+            source = job_source("docs")
+            self.assertIn("group: docs-pages", source)
+            self.assertIn("cancel-in-progress: false", source)
+            self.assertIn("stages.py deploy-docs --input", source)
+            self.assertNotIn("./docs/_utils/deploy.sh", source)
 
     def assert_publication_has_no_build_or_signing(self, source):
         for forbidden in ("secrets.GPG_", "uv build", "make -C docs"):
             self.assertNotIn(forbidden, source)
-        self.assertNotRegex(source, r'''\bstages\.py["']?\s+(?:\\\s*)?["']?seal\b''')
+        self.assertNotRegex(
+            source, r"""\bstages\.py["']?\s+(?:\\\s*)?["']?seal\b"""
+        )
 
     def test_publication_guard_detects_quoted_signing_commands(self):
         for command in (
             'python3 stages.py seal --input validated',
             'python3 "$RUNNER_TEMP/tools/stages.py" seal --input validated',
             "python3 'scripts/release/stages.py' seal --input validated",
-            'python3 "$RUNNER_TEMP/tools/stages.py" \\\n  "seal" --input validated',
+            'python3 "$RUNNER_TEMP/tools/stages.py" \\\n'
+            '  "seal" --input validated',
         ):
-            with self.subTest(command=command), self.assertRaises(AssertionError):
+            with (
+                self.subTest(command=command),
+                self.assertRaises(AssertionError),
+            ):
                 self.assert_publication_has_no_build_or_signing(command)
         self.assert_publication_has_no_build_or_signing(
             'python3 "$RUNNER_TEMP/tools/stages.py" verify --input signed')
 
     def test_dispatch_uses_retained_checkpoint_and_stable_ref(self):
-        with patch.object(sys.modules[__name__], "WORKFLOW", WORKFLOW.with_name("release-queue.yml")):
+        with patch.object(
+            sys.modules[__name__],
+            "WORKFLOW",
+            WORKFLOW.with_name("release-queue.yml"),
+        ):
             source = job_source("publish")
-            self.assertIn("artifact-ids: ${{ needs.finalize.outputs.artifact }}", source)
+            self.assertIn(
+                "artifact-ids: ${{ needs.finalize.outputs.artifact }}", source
+            )
             self.assertIn("publication-ref --input", source)
             self.assertIn('--ref "$RELEASE_REF"', source)
             self.assertNotIn("github.ref_name", source)
             self.assert_publication_has_no_build_or_signing(source)
 
     def test_preflight_wait_is_separate_and_preserves_request_on_retry(self):
-        for filename, requester in (("release-pr.yml", "checks"), ("release-queue.yml", "candidate")):
-            with patch.object(sys.modules[__name__], "WORKFLOW", WORKFLOW.with_name(filename)):
+        for filename, requester in (
+            ("release-pr.yml", "checks"),
+            ("release-queue.yml", "candidate"),
+        ):
+            with patch.object(
+                sys.modules[__name__], "WORKFLOW", WORKFLOW.with_name(filename)
+            ):
                 with self.subTest(workflow=filename):
                     request = job_source(requester)
                     wait = job_source("publisher-ready")

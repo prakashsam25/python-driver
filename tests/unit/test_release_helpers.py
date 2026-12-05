@@ -83,7 +83,8 @@ class ReleaseVersionTests(unittest.TestCase):
                 "docs/conf.py": "TAGS = [\n    '3.29.13-scylla',\n]\n"
                 "LATEST_VERS"
                 "ION = '3.29.13-scylla'\n",
-                "docs/installation.rst": 'It should print something like "3.29.13".\n',
+                "docs/installation.rst": "It should print something like "
+                '"3.29.13".\n',
             }
             for name, content in files.items():
                 path = root / name
@@ -105,8 +106,12 @@ class ReleaseVersionTests(unittest.TestCase):
             conf = (root / "docs/conf.py").read_text()
             self.assertIn("    '3.29.14-scylla',\n]", conf)
             self.assertIn("LATEST_VERSION = '3.29.14-scylla'", conf)
-            self.assertIn('"3.29.14"', (root / "docs/installation.rst").read_text())
-            before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            self.assertIn(
+                '"3.29.14"', (root / "docs/installation.rst").read_text()
+            )
+            before = {
+                p: p.read_bytes() for p in root.rglob("*") if p.is_file()
+            }
             self.assertEqual(
                 release.prepare_metadata(root, "3.29.14", "2026-12-02"),
                 "2026-11-05",
@@ -151,7 +156,9 @@ class ReleaseVersionTests(unittest.TestCase):
                 os.environ, GITHUB_REPOSITORY=release.REPOSITORY,
                 GITHUB_REF=ref,
             ),
-            patch.object(release, "remote_ref", return_value="baseline") as remote,
+            patch.object(
+                release, "remote_ref", return_value="baseline"
+            ) as remote,
         ):
             release.check_push_target({
                 "baseline": "baseline", "commit": "signed",
@@ -291,8 +298,12 @@ class ReleasePublicationGuardTests(unittest.TestCase):
 
     def test_branch_movement_prevents_updating_the_push_target(self):
         with (
-            patch.object(release, "launch_ref", return_value="refs/heads/master"),
-            patch.object(release, "remote_ref", return_value="intervening-commit"),
+            patch.object(
+                release, "launch_ref", return_value="refs/heads/master"
+            ),
+            patch.object(
+                release, "remote_ref", return_value="intervening-commit"
+            ),
         ):
             with self.assertRaisesRegex(release.Invalid, "manual recovery"):
                 release.check_push_target({
@@ -301,7 +312,9 @@ class ReleasePublicationGuardTests(unittest.TestCase):
 
     def test_already_pushed_signed_commit_is_an_allowed_push_target(self):
         with (
-            patch.object(release, "launch_ref", return_value="refs/heads/master"),
+            patch.object(
+                release, "launch_ref", return_value="refs/heads/master"
+            ),
             patch.object(release, "remote_ref", return_value="signed-commit"),
         ):
             release.check_push_target({

@@ -2,10 +2,12 @@
 
 import ast
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -18,6 +20,18 @@ spec.loader.exec_module(catalog)
 
 class DocsCatalogTests(unittest.TestCase):
     def setUp(self):
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        environment.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+        )
+        self.environment = patch.dict(os.environ, environment, clear=True)
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -103,7 +117,9 @@ class DocsCatalogTests(unittest.TestCase):
         self.assertIn("3.29.14-scylla", self.values()["TAGS"])
 
     def test_real_configuration_can_be_prepared_repeatedly(self):
-        original = (Path(__file__).resolve().parents[2] / "docs/conf.py").read_text()
+        original = (
+            Path(__file__).resolve().parents[2] / "docs/conf.py"
+        ).read_text()
         self.conf.write_text(original)
         self.git("tag", "3.29.14-scylla")
         catalog.prepare(self.root)
@@ -116,17 +132,27 @@ class DocsCatalogTests(unittest.TestCase):
         # must remain byte-for-byte intact on both initial and repeated runs.
         def without_catalog(text):
             lines = text.splitlines(keepends=True)
-            nodes = [node for node in ast.parse(text).body
-                     if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                     and node.targets[0].id in ("TAGS", "LATEST_VERSION")]
+            nodes = [
+                node
+                for node in ast.parse(text).body
+                if isinstance(node, ast.Assign)
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in ("TAGS", "LATEST_VERSION")
+            ]
             for node in reversed(nodes):
                 del lines[node.lineno - 1:node.end_lineno]
             return "".join(lines)
-        self.assertEqual(without_catalog(self.conf.read_text()), without_catalog(original))
-        values = {node.targets[0].id: ast.literal_eval(node.value)
-                  for node in ast.parse(self.conf.read_text()).body
-                  if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                  and node.targets[0].id in ("TAGS", "LATEST_VERSION")}
+
+        self.assertEqual(
+            without_catalog(self.conf.read_text()), without_catalog(original)
+        )
+        values = {
+            node.targets[0].id: ast.literal_eval(node.value)
+            for node in ast.parse(self.conf.read_text()).body
+            if isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id in ("TAGS", "LATEST_VERSION")
+        }
         self.assertEqual(values["TAGS"], ["3.29.14-scylla", "3.30.0-scylla"])
         self.assertEqual(values["LATEST_VERSION"], "3.30.0-scylla")
 

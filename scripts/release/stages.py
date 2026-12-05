@@ -12,7 +12,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
@@ -23,6 +23,7 @@ import zipfile
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import docs_catalog
 import release
 import signing
 
@@ -100,27 +101,12 @@ def version(root):
 def validate_metadata(root):
     value = version(root)
     release.prepared_metadata_date(root, value)
-    changelog_notes((root / "CHANGELOG.rst").read_text(), value)
     return value
-
-
-def changelog_notes(text, value):
-    header = re.match(
-        r"Unreleased\n=+\n\s*" + re.escape(value)
-        + r"\n=+\n(\d{4}-\d{2}-\d{2})\n", text,
-    )
-    require(header is not None, "Release notes do not match the prepared version.")
-    notes = re.split(
-        r"^\d+(?:\.\d+){2,3}\n=+\n", text[header.end():],
-        maxsplit=1, flags=re.M,
-    )[0].strip()
-    release.require_notes(notes)
-    return header.group(1), notes
 
 
 def release_message(queue):
     """Read notes from the exact candidate tree, before signing its merge."""
-    released, notes = changelog_notes(
+    released, notes = release.changelog_notes(
         git("show", queue["candidate"] + ":CHANGELOG.rst"), queue["version"],
     )
     branch = queue["target_ref"].removeprefix("refs/heads/")
@@ -128,7 +114,8 @@ def release_message(queue):
         f"Release scylla-driver {queue['version']}\n\n"
         f"Release date: {released}\n"
         f"Tag: {queue['tag']}\n"
-        f"Release PR: https://github.com/{queue['repository']}/pull/{queue['pr']}\n"
+        f"Release PR: https://github.com/"
+        f"{queue['repository']}/pull/{queue['pr']}\n"
         f"Target branch: {branch}\n\n"
         f"Release notes\n=============\n\n{notes}\n"
     )
@@ -141,32 +128,52 @@ def pr_candidate(directory):
     tree = git("rev-parse", "HEAD^{tree}")
     directory.mkdir(parents=True, exist_ok=False)
     git("update-ref", release.CANDIDATE_REF, commit)
-    git("bundle", "create", str(directory / "source.bundle"), release.CANDIDATE_REF)
-    write(directory / "candidate.json", {
-        "repository": os.environ["GITHUB_REPOSITORY"],
-        "run_id": os.environ["GITHUB_RUN_ID"], "baseline": os.environ["GITHUB_SHA"],
-        "candidate": commit, "tree": tree, "version": value,
-        "tag": value + "-scylla",
-    })
+    git(
+        "bundle",
+        "create",
+        str(directory / "source.bundle"),
+        release.CANDIDATE_REF,
+    )
+    write(
+        directory / "candidate.json",
+        {
+            "repository": os.environ["GITHUB_REPOSITORY"],
+            "run_id": os.environ["GITHUB_RUN_ID"],
+            "baseline": os.environ["GITHUB_SHA"],
+            "candidate": commit,
+            "tree": tree,
+            "version": value,
+            "tag": value + "-scylla",
+        },
+    )
     rehearsal = os.environ["GITHUB_REPOSITORY"] == REHEARSAL
-    write(directory / "queue.json", {
-        "rehearsal": rehearsal,
-        "docs_tooling": commit if rehearsal else git("rev-parse", "origin/master"),
-    })
+    write(
+        directory / "queue.json",
+        {
+            "rehearsal": rehearsal,
+            "docs_tooling": commit
+            if rehearsal
+            else git("rev-parse", "origin/master"),
+        },
+    )
     output(version=value)
 
 
 def request_preflight(value, rehearsal, destination):
-    """Dispatch trusted base-branch code using the actual publisher identity."""
+    """Dispatch trusted base-branch code with the publisher identity."""
     repo = repository(rehearsal)
     release.stable(value)
     event = read(Path(os.environ["GITHUB_EVENT_PATH"]))
     if "pull_request" in event:
         pr = event["pull_request"]
-        require(pr["head"]["repo"]["full_name"] == repo,
-                "Credential preflight accepts same-repository release PRs only.")
+        require(
+            pr["head"]["repo"]["full_name"] == repo,
+            "Credential preflight accepts same-repository release PRs only.",
+        )
         branch = pr["base"]["ref"]
-        baseline = git("ls-remote", "origin", "refs/heads/" + branch).split()[0]
+        baseline = git("ls-remote", "origin", "refs/heads/" + branch).split()[
+            0
+        ]
     else:
         branch = os.environ["GITHUB_REF"].removeprefix("refs/heads/")
         baseline = os.environ["GITHUB_SHA"]
@@ -179,9 +186,15 @@ def request_preflight(value, rehearsal, destination):
         matches = []
         page = 1
         while True:
-            runs = api(endpoint + f"/runs?event=workflow_dispatch&per_page=100&page={page}")
-            matches.extend(item for item in runs["workflow_runs"]
-                           if item["display_title"] == "Release preflight " + request_id)
+            runs = api(
+                endpoint
+                + f"/runs?event=workflow_dispatch&per_page=100&page={page}"
+            )
+            matches.extend(
+                item
+                for item in runs["workflow_runs"]
+                if item["display_title"] == "Release preflight " + request_id
+            )
             if len(runs["workflow_runs"]) < 100:
                 break
             page += 1
@@ -190,27 +203,51 @@ def request_preflight(value, rehearsal, destination):
 
     workflow = find_run()
     if workflow is None:
-        api(endpoint + "/dispatches", "--method", "POST", "--input", "-", payload={
-            "ref": branch, "inputs": {
-                "preflight-only": "true", "request-id": request_id,
-                "version": value, "rehearsal": str(rehearsal).lower(),
+        api(
+            endpoint + "/dispatches",
+            "--method",
+            "POST",
+            "--input",
+            "-",
+            payload={
+                "ref": branch,
+                "inputs": {
+                    "preflight-only": "true",
+                    "request-id": request_id,
+                    "version": value,
+                    "rehearsal": str(rehearsal).lower(),
+                },
             },
-        })
+        )
         for attempt in range(60):
             workflow = find_run()
             if workflow is not None:
                 break
             time.sleep(5)
-    require(workflow is not None, "Preflight dispatch not visible; rerun to discover the same request.")
-    require(workflow["head_sha"] == baseline,
-            "Preflight branch changed; rerun PR validation.")
+    require(
+        workflow is not None,
+        "Preflight dispatch not visible; rerun to discover the same request.",
+    )
+    require(
+        workflow["head_sha"] == baseline,
+        "Preflight branch changed; rerun PR validation.",
+    )
     destination.parent.mkdir(parents=True, exist_ok=True)
-    write(destination, {
-        "repository": repo, "caller_run": os.environ["GITHUB_RUN_ID"],
-        "caller_sha": os.environ["GITHUB_SHA"], "baseline": baseline,
-        "request_id": request_id, "run_id": workflow["id"],
-    })
-    print("Publisher preflight (approve this run if required):", workflow["html_url"])
+    write(
+        destination,
+        {
+            "repository": repo,
+            "caller_run": os.environ["GITHUB_RUN_ID"],
+            "caller_sha": os.environ["GITHUB_SHA"],
+            "baseline": baseline,
+            "request_id": request_id,
+            "run_id": workflow["id"],
+        },
+    )
+    print(
+        "Publisher preflight (approve this run if required):",
+        workflow["html_url"],
+    )
 
 
 def wait_preflight(checkpoint, rehearsal, attempts=660):
@@ -223,22 +260,28 @@ def wait_preflight(checkpoint, rehearsal, attempts=660):
             "Preflight checkpoint belongs to another validation run.")
     for attempt in range(attempts):
         workflow = api(f"repos/{repo}/actions/runs/{state['run_id']}")
-        require(workflow["head_sha"] == state["baseline"]
-                and workflow["display_title"] == "Release preflight " + state["request_id"]
-                and workflow["path"] == ".github/workflows/release-publish.yml"
-                and workflow["event"] == "workflow_dispatch",
-                "Recorded publisher preflight identity differs.")
+        require(
+            workflow["head_sha"] == state["baseline"]
+            and workflow["display_title"]
+            == "Release preflight " + state["request_id"]
+            and workflow["path"] == ".github/workflows/release-publish.yml"
+            and workflow["event"] == "workflow_dispatch",
+            "Recorded publisher preflight identity differs.",
+        )
         if workflow["status"] == "completed":
-            require(workflow["conclusion"] == "success",
-                    "Publisher preflight failed; fix its settings and rerun its failed jobs, "
-                    "then rerun this wait job: " + workflow["html_url"])
+            require(
+                workflow["conclusion"] == "success",
+                "Publisher preflight failed; fix its settings and rerun "
+                "its failed jobs, "
+                "then rerun this wait job: " + workflow["html_url"],
+            )
             print("Publisher preflight passed:", workflow["html_url"])
             return
         time.sleep(30)
     raise release.Invalid(
         "Publisher preflight still pending: " + workflow["html_url"]
         + "; approve/finish that run, then rerun only this failed wait job. "
-          "The original request is retained; do not dispatch another preflight."
+        "The original request is retained; do not dispatch another preflight."
     )
 
 
@@ -250,46 +293,83 @@ def preflight(value, rehearsal):
     # resulting GitHub release to be immutable. Production uses the publisher
     # credential and checks the setting here before merging.
     if not rehearsal:
-        require(api(f"repos/{repo}/immutable-releases")["enabled"],
-                "Enable immutable GitHub releases before merging a release.")
-    require(not git("ls-remote", "--tags", "origin", "refs/tags/" + value + "-scylla"),
-            "Release tag already exists.")
+        require(
+            api(f"repos/{repo}/immutable-releases")["enabled"],
+            "Enable immutable GitHub releases before merging a release.",
+        )
+    require(
+        not git(
+            "ls-remote", "--tags", "origin", "refs/tags/" + value + "-scylla"
+        ),
+        "Release tag already exists.",
+    )
     if not rehearsal:
         release.publisher_ready()
         release.blockers()
         require(release.pypi(value) is None, "PyPI version already exists.")
-        release.check_version_order(value, release.launch_ref(), git("tag", "--list").splitlines())
+        release.check_version_order(
+            value, release.launch_ref(), git("tag", "--list").splitlines()
+        )
     # Generate notes without creating a draft/tag, so malformed configuration
     # is detected before the release merge.
-    api(f"repos/{repo}/releases/generate-notes", "--method", "POST", "--input", "-",
-        payload={"tag_name": value + "-scylla", "target_commitish": os.environ["GITHUB_SHA"]})
+    api(
+        f"repos/{repo}/releases/generate-notes",
+        "--method",
+        "POST",
+        "--input",
+        "-",
+        payload={
+            "tag_name": value + "-scylla",
+            "target_commitish": os.environ["GITHUB_SHA"],
+        },
+    )
     with signer(rehearsal), signing.signing_session():
-        pass  # The session verifies key protection, passphrase and a real signature.
+        # Verify key protection, the passphrase and a real signature.
+        pass
     release.git(
-        "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-        "push", "--dry-run", "https://github.com/" + repo + ".git",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "credential.helper=!gh auth git-credential",
+        "push",
+        "--dry-run",
+        "https://github.com/" + repo + ".git",
         "HEAD:" + os.environ["GITHUB_REF"],
     )
     if rehearsal:
-        print("Fork signing and Git dry runs passed; PyPI authorization is simulated.")
+        print(
+            "Fork signing and Git dry runs passed; "
+            "PyPI authorization is simulated."
+        )
         return
     # Exchange credentials from the same workflow/environment as publication,
     # then discard them. No package is uploaded during this preflight.
     try:
         url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-        request = Request(url + "&" + urlencode({"audience": "pypi"}), headers={
-            "Authorization": "bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
-        })
+        request = Request(
+            url + "&" + urlencode({"audience": "pypi"}),
+            headers={
+                "Authorization": "bearer "
+                + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
+            },
+        )
         with urlopen(request, timeout=60) as response:
             token = json.load(response)["value"]
         request = Request("https://pypi.org/_/oidc/mint-token", method="POST",
                           data=json.dumps({"token": token}).encode(),
                           headers={"Content-Type": "application/json"})
         with urlopen(request, timeout=60) as response:
-            require(bool(json.load(response)["token"]), "PyPI returned no credential.")
+            require(
+                bool(json.load(response)["token"]),
+                "PyPI returned no credential.",
+            )
     except Exception:
-        raise release.Invalid("PyPI trusted-publisher credential exchange failed.") from None
-    print("Publisher signing, Git dry run and PyPI credential exchange passed.")
+        raise release.Invalid(
+            "PyPI trusted-publisher credential exchange failed."
+        ) from None
+    print(
+        "Publisher signing, Git dry run and PyPI credential exchange passed."
+    )
 
 
 def plan(directory, pr_number, rehearsal):
@@ -304,27 +384,49 @@ def plan(directory, pr_number, rehearsal):
     # GitHub's PR base SHA can retain an older PR snapshot after a base push.
     # Compare the actual branch ref to this workflow's launch SHA instead.
     remote = git("ls-remote", "origin", target).split()
-    require(git("rev-parse", "HEAD") == baseline
-            and remote and remote[0] == baseline,
-            "Queue baseline differs from the selected branch.")
-    checks = api(f"repos/{repo}/commits/{pr['head']['sha']}/check-runs?per_page=100&filter=latest")
-    require(any(check["name"] == "Release PR validation"
-                and check["conclusion"] == "success"
-                and check["app"]["slug"] == "github-actions"
-                for check in checks["check_runs"]),
-            "Release PR validation must pass on this exact PR head.")
+    require(
+        git("rev-parse", "HEAD") == baseline
+        and remote
+        and remote[0] == baseline,
+        "Queue baseline differs from the selected branch.",
+    )
+    checks = api(
+        f"repos/{repo}/commits/{pr['head']['sha']}/check-runs"
+        "?per_page=100&filter=latest"
+    )
+    require(
+        any(
+            check["name"] == "Release PR validation"
+            and check["conclusion"] == "success"
+            and check["app"]["slug"] == "github-actions"
+            for check in checks["check_runs"]
+        ),
+        "Release PR validation must pass on this exact PR head.",
+    )
     git("fetch", "origin", f"refs/pull/{pr_number}/head")
     head = git("rev-parse", "FETCH_HEAD")
     require(head == pr["head"]["sha"], "Release PR head changed.")
     tree = git("merge-tree", "--write-tree", baseline, head)
-    require(re.fullmatch(r"[0-9a-f]{40}", tree), "Release merge has conflicts.")
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", tree), "Release merge has conflicts."
+    )
     candidate = release.git(
-        "-c", "commit.gpgsign=false", "commit-tree", tree,
-        "-p", baseline, "-p", head, payload=f"Validate release PR #{pr_number}\n",
-        env={**os.environ, "GIT_AUTHOR_NAME": "Release Queue",
-             "GIT_AUTHOR_EMAIL": "queue@example.invalid",
-             "GIT_COMMITTER_NAME": "Release Queue",
-             "GIT_COMMITTER_EMAIL": "queue@example.invalid"},
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        tree,
+        "-p",
+        baseline,
+        "-p",
+        head,
+        payload=f"Validate release PR #{pr_number}\n",
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Release Queue",
+            "GIT_AUTHOR_EMAIL": "queue@example.invalid",
+            "GIT_COMMITTER_NAME": "Release Queue",
+            "GIT_COMMITTER_EMAIL": "queue@example.invalid",
+        },
     )
     git("checkout", "--detach", candidate)
     value = validate_metadata(Path.cwd())
@@ -333,13 +435,24 @@ def plan(directory, pr_number, rehearsal):
             "Release tag already exists.")
     # The source bundle is also consumed by the existing platform builders.
     directory.mkdir(parents=True, exist_ok=False)
-    candidate_info = dict(repository=repo, run_id=os.environ["GITHUB_RUN_ID"],
-                          version=value, tag=tag, baseline=baseline,
-                          date=release.prepared_metadata_date(Path.cwd(), value),
-                          candidate=candidate, tree=tree)
+    candidate_info = dict(
+        repository=repo,
+        run_id=os.environ["GITHUB_RUN_ID"],
+        version=value,
+        tag=tag,
+        baseline=baseline,
+        date=release.prepared_metadata_date(Path.cwd(), value),
+        candidate=candidate,
+        tree=tree,
+    )
     write(directory / "candidate.json", candidate_info)
     git("update-ref", release.CANDIDATE_REF, candidate)
-    git("bundle", "create", str(directory / "source.bundle"), release.CANDIDATE_REF)
+    git(
+        "bundle",
+        "create",
+        str(directory / "source.bundle"),
+        release.CANDIDATE_REF,
+    )
     tooling = baseline if rehearsal else git("rev-parse", "origin/master")
     write(directory / "queue.json", {
         "schema": SCHEMA, "repository": repo, "rehearsal": rehearsal,
@@ -376,36 +489,35 @@ def build_docs(candidate, destination, rehearsal):
         tooling = Path(temporary) / "tooling"
         git("worktree", "add", "--detach", str(tooling), queue["docs_tooling"])
         try:
-            conf = tooling / "docs/conf.py"
-            text = conf.read_text()
-            tags = ([info["tag"]] if rehearsal else [
-                tag for tag in git("tag", "--list", "*-scylla").splitlines()
-                if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?-scylla", tag)
-            ])
-            tags.sort(key=lambda tag: tuple(map(int, tag[:-7].split("."))))
-            for name, value in {"TAGS": tags, "LATEST_VERSION": tags[-1]}.items():
-                text = release.replace_once(
-                    text, r"^" + name + r" = (?:\[\n[\s\S]*?^\]|[^\n]+)$",
-                    lambda match, name=name, value=value: name + " = " + repr(value),
-                )
+            overrides = {"smv_rename_latest_version": ""}
             if rehearsal:
-                text = release.replace_once(text, r"^BRANCHES = .+$",
-                                            lambda match: "BRANCHES = []")
-            conf.write_text(text)
-            subprocess.run(["make", "-C", str(tooling / "docs"), "multiversion"],
-                           check=True, timeout=3600)
-            subprocess.run(["make", "-C", str(tooling / "docs"), "redirects"],
-                           check=True, timeout=120)
+                overrides["BRANCHES"] = []
+            catalog = docs_catalog.prepare(
+                tooling,
+                tags=[info["tag"]] if rehearsal else None,
+                overrides=overrides,
+            )
+            subprocess.run(
+                ["make", "-C", str(tooling / "docs"), "multiversion"],
+                check=True,
+                timeout=3600,
+            )
             built = tooling / "docs/_build/dirhtml"
-            require((built / "stable/index.html").is_file(),
-                    "Documentation is missing its stable index.")
-            require((built / (info["tag"] if tags[-1] != info["tag"] else "stable")
-                     / "index.html").is_file(), "Candidate documentation was not built.")
-            shutil.copytree(built, destination)
-            write(destination / "release-docs.json", {
-                "version": info["version"], "source_tree": info["tree"],
-                "tooling": queue["docs_tooling"], "tags": tags,
-            })
+            require(
+                (built / info["tag"] / "index.html").is_file(),
+                "Candidate documentation was not built.",
+            )
+            destination.mkdir(parents=True, exist_ok=False)
+            shutil.copytree(built / info["tag"], destination / info["tag"])
+            write(
+                destination / "release-docs.json",
+                {
+                    "version": info["version"],
+                    "source_tree": info["tree"],
+                    "tooling": queue["docs_tooling"],
+                    "tags": catalog["TAGS"],
+                },
+            )
         finally:
             git("worktree", "remove", "--force", str(tooling))
             git("tag", "--delete", info["tag"])
@@ -430,34 +542,58 @@ def validate(candidate, builds, docs, destination, rehearsal):
         distributions = list(folder.iterdir())
         require(distributions, "Build artifact is empty.")
         for path in distributions:
-            require(path.is_file() and not path.is_symlink()
-                    and path.name.endswith(".tar.gz" if folder.name == "source-dist" else ".whl")
-                    and not (packages / path.name).exists(),
-                    "Unexpected or duplicate package artifact.")
+            require(
+                path.is_file()
+                and not path.is_symlink()
+                and path.name.endswith(
+                    ".tar.gz" if folder.name == "source-dist" else ".whl"
+                )
+                and not (packages / path.name).exists(),
+                "Unexpected or duplicate package artifact.",
+            )
             shutil.copyfile(path, packages / path.name)
     hashes = release.package_hashes(packages, info["version"])
     docs_info = read(docs / "release-docs.json")
-    require(docs_info["source_tree"] == info["tree"]
-            and docs_info["tooling"] == queue["docs_tooling"]
-            and docs_info["version"] == info["version"]
-            and (docs / "stable/index.html").is_file(),
-            "Documentation belongs to another candidate or tooling revision.")
-    with zipfile.ZipFile(destination / "docs.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(files(docs)):
+    require(
+        docs_info["source_tree"] == info["tree"]
+        and docs_info["tooling"] == queue["docs_tooling"]
+        and docs_info["version"] == info["version"]
+        and (docs / info["tag"] / "index.html").is_file(),
+        "Documentation belongs to another candidate or tooling revision.",
+    )
+    docs_files = files(docs)
+    require(
+        all(
+            name == "release-docs.json" or name.startswith(info["tag"] + "/")
+            for name in docs_files
+        ),
+        "Documentation contains files outside the release version.",
+    )
+    with zipfile.ZipFile(
+        destination / "docs.zip", "w", zipfile.ZIP_DEFLATED
+    ) as archive:
+        for path in sorted(docs_files):
             archive.write(docs / path, path)
-    write(destination / "validation.json", {
-        "schema": SCHEMA, "packages": hashes,
-        "payloads": files(destination), "build_artifacts": sorted(expected),
-        "docs_files": files(docs),
-    })
+    write(
+        destination / "validation.json",
+        {
+            "schema": SCHEMA,
+            "packages": hashes,
+            "payloads": files(destination),
+            "build_artifacts": sorted(expected),
+            "docs_files": docs_files,
+        },
+    )
 
 
 def verify_validation(directory):
     validation = read(directory / "validation.json")
     actual = files(directory)
     actual.pop("validation.json")
-    require(validation["schema"] == SCHEMA and actual == validation["payloads"],
-            "Validated payload changed or is incomplete.")
+    require(
+        validation["schema"] == SCHEMA and actual == validation["payloads"],
+        "Validated payload changed or is incomplete.",
+    )
     queue = read(directory / "queue.json")
     require(queue["schema"] == SCHEMA, "Unknown queue manifest schema.")
     require(release.package_hashes(directory / "packages", queue["version"])
@@ -484,7 +620,9 @@ def signer(rehearsal, public=None):
                  "--pinentry-mode", "loopback", "--passphrase-fd", "0", *args],
                 input=payload, capture_output=True, text=True, timeout=60,
             )
-            require(result.returncode == 0, "Disposable signing operation failed.")
+            require(
+                result.returncode == 0, "Disposable signing operation failed."
+            )
             return result.stdout
         try:
             if public is None:
@@ -503,10 +641,16 @@ def signer(rehearsal, public=None):
                     "--armor", "--export-secret-subkeys", primary,
                     payload=password + "\n")
                 os.environ["RELEASE_GPG_PASSPHRASE"] = password
-            fingerprints = [line.split(":")[9] for line in
-                            gpg("--with-colons", "--show-keys", str(public)).splitlines()
-                            if line.startswith("fpr:")]
-            require(len(fingerprints) == 2, "Disposable certificate is invalid.")
+            fingerprints = [
+                line.split(":")[9]
+                for line in gpg(
+                    "--with-colons", "--show-keys", str(public)
+                ).splitlines()
+                if line.startswith("fpr:")
+            ]
+            require(
+                len(fingerprints) == 2, "Disposable certificate is invalid."
+            )
             signing.PRIMARY, signing.SIGNING = fingerprints
             signing.PUBLIC_KEY = public
             yield
@@ -514,8 +658,12 @@ def signer(rehearsal, public=None):
             signing.PRIMARY, signing.SIGNING, signing.PUBLIC_KEY = previous
             os.environ.clear()
             os.environ.update(original_env)
-            subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"],
-                           env=environment, capture_output=True, timeout=60)
+            subprocess.run(
+                ["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"],
+                env=environment,
+                capture_output=True,
+                timeout=60,
+            )
 
 
 def seal(validated, destination, rehearsal):
@@ -557,11 +705,17 @@ def seal(validated, destination, rehearsal):
             release.SIGNED_REF, "refs/tags/" + queue["tag"])
         shutil.copyfile(signing.PUBLIC_KEY, destination / "publisher.asc")
         payload_paths = list(files(destination))
-        require(len({Path(name).name for name in payload_paths}) == len(payload_paths),
-                "Release asset filenames must be unique before merging.")
-        (destination / "SHA256SUMS").write_text("".join(
-            f"{value}  {Path(name).name}\n" for name, value in files(destination).items()
-        ))
+        require(
+            len({Path(name).name for name in payload_paths})
+            == len(payload_paths),
+            "Release asset filenames must be unique before merging.",
+        )
+        (destination / "SHA256SUMS").write_text(
+            "".join(
+                f"{value}  {Path(name).name}\n"
+                for name, value in files(destination).items()
+            )
+        )
         state = {
             **queue, "commit": commit,
             "tag_object": git("rev-parse", "refs/tags/" + queue["tag"]),
@@ -569,8 +723,11 @@ def seal(validated, destination, rehearsal):
             "primary": signing.PRIMARY, "signing": signing.SIGNING,
         }
         write(destination / "release.json", state)
-        signed_files = [destination / "release.json", destination / "signed.bundle",
-                        destination / "SHA256SUMS"]
+        signed_files = [
+            destination / "release.json",
+            destination / "signed.bundle",
+            destination / "SHA256SUMS",
+        ]
         signed_files += sorted((destination / "packages").iterdir())
         signing.sign_files(signed_files, environment)
     verify_checkpoint(destination, rehearsal)
@@ -589,37 +746,64 @@ def verify_checkpoint(directory, rehearsal, commit=None):
     actual = files(directory)
     signed_names = {"release.json", "signed.bundle", "SHA256SUMS"}
     signed_names |= {"packages/" + name for name in state["packages"]}
-    expected = set(payloads) | {"release.json"} | {name + ".asc" for name in signed_names}
-    require(set(actual) == expected
-            and all(actual[name] == value for name, value in payloads.items()),
-            "Signed checkpoint payload changed or is incomplete.")
+    expected = (
+        set(payloads)
+        | {"release.json"}
+        | {name + ".asc" for name in signed_names}
+    )
+    require(
+        set(actual) == expected
+        and all(actual[name] == value for name, value in payloads.items()),
+        "Signed checkpoint payload changed or is incomplete.",
+    )
     # The release.json signature authenticates the complete payload inventory.
     with signer(rehearsal, directory / "publisher.asc"):
-        require(state["primary"] == signing.PRIMARY and state["signing"] == signing.SIGNING,
-                "Unexpected release signing certificate.")
-        require(rehearsal or (directory / "publisher.asc").read_bytes()
-                == signing.PUBLIC_KEY.read_bytes(), "Production certificate changed.")
+        require(
+            state["primary"] == signing.PRIMARY
+            and state["signing"] == signing.SIGNING,
+            "Unexpected release signing certificate.",
+        )
+        require(
+            rehearsal
+            or (directory / "publisher.asc").read_bytes()
+            == signing.PUBLIC_KEY.read_bytes(),
+            "Production certificate changed.",
+        )
         with signing.public_environment() as environment:
             for name in sorted(signed_names):
-                signing.verify_status(signing.gpg(
-                    "--status-fd", "1", "--verify", directory / (name + ".asc"),
-                    directory / name, env=environment,
-                ))
+                signing.verify_status(
+                    signing.gpg(
+                        "--status-fd",
+                        "1",
+                        "--verify",
+                        directory / (name + ".asc"),
+                        directory / name,
+                        env=environment,
+                    )
+                )
         git("bundle", "verify", str(directory / "signed.bundle"))
         git("fetch", str(directory / "signed.bundle"),
             release.SIGNED_REF + ":" + release.SIGNED_REF,
-            "refs/tags/" + state["tag"] + ":refs/tags/" + state["tag"])
-        require(git("rev-parse", release.SIGNED_REF) == state["commit"]
-                and git("rev-parse", state["commit"] + "^{tree}") == state["tree"]
-                and git("show", "-s", "--format=%P", state["commit"]).split()
-                == [state["producer_sha"], state["head"]],
-                "Signed commit differs from the validated merge.")
-        require(git("rev-parse", "refs/tags/" + state["tag"]) == state["tag_object"],
-                "Release tag object differs.")
-        require(git("show", "-s", "--format=%an%n%ae%n%cn%n%ce", state["commit"])
-                == "ScyllaDB Publisher\npublish.code@scylladb.com\n"
-                   "ScyllaDB Publisher\npublish.code@scylladb.com",
-                "Release author or committer differs from the publisher.")
+            "refs/tags/" + state["tag"] + ":refs/tags/" + state["tag"],
+        )
+        require(
+            git("rev-parse", release.SIGNED_REF) == state["commit"]
+            and git("rev-parse", state["commit"] + "^{tree}") == state["tree"]
+            and git("show", "-s", "--format=%P", state["commit"]).split()
+            == [state["producer_sha"], state["head"]],
+            "Signed commit differs from the validated merge.",
+        )
+        require(
+            git("rev-parse", "refs/tags/" + state["tag"])
+            == state["tag_object"],
+            "Release tag object differs.",
+        )
+        require(
+            git("show", "-s", "--format=%an%n%ae%n%cn%n%ce", state["commit"])
+            == "ScyllaDB Publisher\npublish.code@scylladb.com\n"
+            "ScyllaDB Publisher\npublish.code@scylladb.com",
+            "Release author or committer differs from the publisher.",
+        )
         signing.verify_commit(state["commit"])
         signing.verify_tag(state["tag"], state["commit"])
     return state
@@ -628,7 +812,9 @@ def verify_checkpoint(directory, rehearsal, commit=None):
 def producer(directory, rehearsal, artifact_id, producer_run, commit):
     state = verify_checkpoint(directory, rehearsal, commit)
     repo = repository(rehearsal)
-    require(state["producer_run"] == str(producer_run), "Producer run differs.")
+    require(
+        state["producer_run"] == str(producer_run), "Producer run differs."
+    )
     for attempt in range(40):
         workflow = api(f"repos/{repo}/actions/runs/{producer_run}")
         if workflow["status"] == "completed":
@@ -640,17 +826,30 @@ def producer(directory, rehearsal, artifact_id, producer_run, commit):
             and workflow["conclusion"] == "success",
             "Producer queue workflow did not complete successfully.")
     artifact = api(f"repos/{repo}/actions/artifacts/{artifact_id}")
-    require(artifact["name"] == "release-signed" and not artifact["expired"]
-            and str(artifact["workflow_run"]["id"]) == str(producer_run),
-            "Artifact ID does not belong to the signed queue checkpoint.")
-    require(os.environ["GITHUB_SHA"] == commit, "Publisher must run on the release commit.")
+    require(
+        artifact["name"] == "release-signed"
+        and not artifact["expired"]
+        and str(artifact["workflow_run"]["id"]) == str(producer_run),
+        "Artifact ID does not belong to the signed queue checkpoint.",
+    )
+    require(
+        os.environ["GITHUB_SHA"] == commit,
+        "Publisher must run on the release commit.",
+    )
     return state
 
 
 def restore_signed(destination, rehearsal):
     repo = repository(rehearsal)
-    artifacts = api(f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100")
-    found = [item for item in artifacts["artifacts"] if item["name"] == "release-signed"]
+    artifacts = api(
+        f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts"
+        "?per_page=100"
+    )
+    found = [
+        item
+        for item in artifacts["artifacts"]
+        if item["name"] == "release-signed"
+    ]
     require(len(found) <= 1, "Signed queue checkpoint is ambiguous.")
     if not found:
         current = git("ls-remote", "origin", os.environ["GITHUB_REF"]).split()
@@ -658,9 +857,21 @@ def restore_signed(destination, rehearsal):
                 "Target advanced without a recoverable signed checkpoint.")
         output(restored="false")
         return
-    require(not found[0]["expired"], "Signed checkpoint expired; do not re-sign.")
-    run("gh", "run", "download", os.environ["GITHUB_RUN_ID"], "--repo", repo,
-        "--name", "release-signed", "--dir", str(destination))
+    require(
+        not found[0]["expired"], "Signed checkpoint expired; do not re-sign."
+    )
+    run(
+        "gh",
+        "run",
+        "download",
+        os.environ["GITHUB_RUN_ID"],
+        "--repo",
+        repo,
+        "--name",
+        "release-signed",
+        "--dir",
+        str(destination),
+    )
     state = verify_checkpoint(destination, rehearsal)
     require(state["producer_run"] == os.environ["GITHUB_RUN_ID"]
             and state["producer_sha"] == os.environ["GITHUB_SHA"],
@@ -670,14 +881,32 @@ def restore_signed(destination, rehearsal):
 
 def restore_fake(store):
     repo = repository(True)
-    artifacts = api(f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100")
-    found = [item for item in artifacts["artifacts"]
-             if re.fullmatch(r"rehearsal-pypi-state-[0-9]+", item["name"])]
+    artifacts = api(
+        f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts"
+        "?per_page=100"
+    )
+    found = [
+        item
+        for item in artifacts["artifacts"]
+        if re.fullmatch(r"rehearsal-pypi-state-[0-9]+", item["name"])
+    ]
     if found:
-        latest = max(found, key=lambda item: int(item["name"].rsplit("-", 1)[1]))
+        latest = max(
+            found, key=lambda item: int(item["name"].rsplit("-", 1)[1])
+        )
         require(not latest["expired"], "Fake publication state expired.")
-        run("gh", "run", "download", os.environ["GITHUB_RUN_ID"], "--repo", repo,
-            "--name", latest["name"], "--dir", str(store))
+        run(
+            "gh",
+            "run",
+            "download",
+            os.environ["GITHUB_RUN_ID"],
+            "--repo",
+            repo,
+            "--name",
+            latest["name"],
+            "--dir",
+            str(store),
+        )
 
 
 def authenticated_push(repo, *refs):
@@ -701,8 +930,11 @@ def land(directory, rehearsal):
     # the PR head and merged tree; configured release-environment approval
     # still gates this finalizer.
     authenticated_push(repo, state["commit"] + ":" + state["target_ref"])
-    require(git("ls-remote", "origin", state["target_ref"]).split()[0] == state["commit"],
-            "Final branch did not preserve the signed commit.")
+    require(
+        git("ls-remote", "origin", state["target_ref"]).split()[0]
+        == state["commit"],
+        "Final branch did not preserve the signed commit.",
+    )
     output(commit=state["commit"])
 
 
@@ -710,13 +942,17 @@ def publish_tag(directory, rehearsal):
     state = verify_checkpoint(directory, rehearsal)
     repo = repository(rehearsal)
     existing = git("ls-remote", "origin", "refs/tags/" + state["tag"]).split()
-    require(not existing or existing[0] == state["tag_object"],
-            "Existing release tag differs; never replace it.")
-    authenticated_push(repo, "refs/tags/" + state["tag"] + ":refs/tags/" + state["tag"])
+    require(
+        not existing or existing[0] == state["tag_object"],
+        "Existing release tag differs; never replace it.",
+    )
+    authenticated_push(
+        repo, "refs/tags/" + state["tag"] + ":refs/tags/" + state["tag"]
+    )
 
 
 def publication_ref(directory, rehearsal):
-    """Create a never-updated dispatch tag from this queue's signed checkpoint."""
+    """Create a never-updated dispatch tag from the signed checkpoint."""
     state = verify_checkpoint(directory, rehearsal)
     require(state["producer_run"] == os.environ["GITHUB_RUN_ID"]
             and state["producer_sha"] == os.environ["GITHUB_SHA"],
@@ -749,18 +985,63 @@ def fake_pypi(directory, store, fail_after=0):
         write(record, uploaded)
         count += 1
         if fail_after and count == fail_after:
-            raise release.Invalid("Injected transient failure after a partial PyPI upload.")
-    require(uploaded == state["packages"], "Fake PyPI publication is incomplete.")
+            raise release.Invalid(
+                "Injected transient failure after a partial PyPI upload."
+            )
+    require(
+        uploaded == state["packages"], "Fake PyPI publication is incomplete."
+    )
 
 
 def fake_docs(directory, store):
     state = verify_checkpoint(directory, True)
     store.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(directory / "docs.zip", store / "docs.zip")
-    write(store / "deployment.json", {
-        "commit": state["commit"], "tree": state["tree"],
-        "tooling": state["docs_tooling"], "sha256": digest(store / "docs.zip"),
-    })
+    write(
+        store / "deployment.json",
+        {
+            "commit": state["commit"],
+            "tree": state["tree"],
+            "tooling": state["docs_tooling"],
+            "sha256": digest(store / "docs.zip"),
+        },
+    )
+
+
+def extract_docs(archive_path, destination, tag):
+    """Extract only the retained version, excluding the build receipt."""
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        require(
+            tag + "/index.html" in names,
+            "Retained documentation is missing its version index.",
+        )
+        for name in names:
+            path = PurePosixPath(name)
+            require(
+                not path.is_absolute()
+                and ".." not in path.parts
+                and (
+                    name == "release-docs.json"
+                    or (len(path.parts) > 1 and path.parts[0] == tag)
+                ),
+                "Retained documentation exceeds its version directory.",
+            )
+        destination.mkdir(parents=True, exist_ok=False)
+        for name in names:
+            if name != "release-docs.json":
+                archive.extract(name, destination)
+
+
+def deploy_docs(directory):
+    """Publish the verified version on the current documentation tree."""
+    state = verify_checkpoint(directory, False)
+    with tempfile.TemporaryDirectory(
+        prefix="release-docs-deploy-"
+    ) as temporary:
+        destination = Path(temporary) / "html"
+        extract_docs(directory / "docs.zip", destination, state["tag"])
+        run("bash", "docs/_utils/deploy.sh", state["tag"], str(destination))
 
 
 def publish_github(directory, rehearsal):
@@ -771,7 +1052,9 @@ def publish_github(directory, rehearsal):
 
 def pending_pypi(directory, destination):
     state = verify_checkpoint(directory, False)
-    missing = release.missing_packages(state["packages"], release.pypi(state["version"]))
+    missing = release.missing_packages(
+        state["packages"], release.pypi(state["version"])
+    )
     destination.mkdir(parents=True, exist_ok=False)
     for name in missing:
         shutil.copyfile(directory / "packages" / name, destination / name)
@@ -780,11 +1063,34 @@ def pending_pypi(directory, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=[
-        "pr", "pr-candidate", "request-preflight", "wait-preflight", "preflight", "plan", "checkout", "docs", "validate", "seal", "verify",
-        "producer", "restore-signed", "restore-fake", "land", "tag", "fake-pypi",
-        "fake-docs", "github", "pending-pypi", "verify-pypi", "publication-ref",
-    ])
+    parser.add_argument(
+        "action",
+        choices=[
+            "pr",
+            "pr-candidate",
+            "request-preflight",
+            "wait-preflight",
+            "preflight",
+            "plan",
+            "checkout",
+            "docs",
+            "validate",
+            "seal",
+            "verify",
+            "producer",
+            "restore-signed",
+            "restore-fake",
+            "land",
+            "tag",
+            "fake-pypi",
+            "fake-docs",
+            "deploy-docs",
+            "github",
+            "pending-pypi",
+            "verify-pypi",
+            "publication-ref",
+        ],
+    )
     parser.add_argument("--rehearsal", action="store_true")
     parser.add_argument("--pr", type=int)
     parser.add_argument("--version")
@@ -816,13 +1122,21 @@ def main():
     elif args.action == "docs":
         build_docs(args.candidate, args.output, args.rehearsal)
     elif args.action == "validate":
-        validate(args.candidate, args.builds, args.docs, args.output, args.rehearsal)
+        validate(
+            args.candidate, args.builds, args.docs, args.output, args.rehearsal
+        )
     elif args.action == "seal":
         seal(args.input, args.output, args.rehearsal)
     elif args.action == "verify":
         verify_checkpoint(args.input, args.rehearsal, args.commit)
     elif args.action == "producer":
-        producer(args.input, args.rehearsal, args.artifact_id, args.producer_run, args.commit)
+        producer(
+            args.input,
+            args.rehearsal,
+            args.artifact_id,
+            args.producer_run,
+            args.commit,
+        )
     elif args.action == "restore-signed":
         restore_signed(args.output, args.rehearsal)
     elif args.action == "restore-fake":
@@ -840,6 +1154,9 @@ def main():
     elif args.action == "fake-docs":
         require(args.rehearsal, "Fake publishing requires rehearsal mode.")
         fake_docs(args.input, args.store)
+    elif args.action == "deploy-docs":
+        require(not args.rehearsal, "Production documentation only.")
+        deploy_docs(args.input)
     elif args.action == "github":
         publish_github(args.input, args.rehearsal)
     elif args.action == "pending-pypi":

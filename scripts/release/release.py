@@ -227,10 +227,12 @@ def require_notes(entries):
     require(body.strip(), "Prepared release notes are empty.")
 
 
-def prepared_metadata_date(root, version):
-    text = (root / "CHANGELOG.rst").read_text()
+def changelog_notes(text, version):
+    """Read the date and notes for one prepared release."""
     match = re.match(
-        r"Unreleased\n=+\n\s*" + re.escape(version) + r"\n=+\n(\d{4}-\d{2}-\d{2})\n",
+        r"Unreleased\n=+\n\s*"
+        + re.escape(version)
+        + r"\n=+\n(\d{4}-\d{2}-\d{2})\n",
         text,
     )
     require(
@@ -240,14 +242,27 @@ def prepared_metadata_date(root, version):
     released = match.group(1)
     date.fromisoformat(released)
     entries = re.split(
-        r"^\d+(?:\.\d+){2,3}\n=+\n", text[match.end() :], maxsplit=1, flags=re.M
+        r"^\d+(?:\.\d+){2,3}\n=+\n",
+        text[match.end() :],
+        maxsplit=1,
+        flags=re.M,
     )[0]
     require_notes(entries)
+    return released, entries.strip()
+
+
+def prepared_metadata_date(root, version):
+    released, _ = changelog_notes(
+        (root / "CHANGELOG.rst").read_text(), version
+    )
     values = {}
     for node in ast.parse((root / "docs/conf.py").read_text()).body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target = node.targets[0]
-            if isinstance(target, ast.Name) and target.id in ("TAGS", "LATEST_VERSION"):
+            if isinstance(target, ast.Name) and target.id in (
+                "TAGS",
+                "LATEST_VERSION",
+            ):
                 values[target.id] = ast.literal_eval(node.value)
     tag = version + "-scylla"
     require(
@@ -269,10 +284,13 @@ def prepare_metadata(root, version, released):
     date.fromisoformat(released)
     init = root / "cassandra/__init__.py"
     text = init.read_text()
-    current = re.findall(r"^__version_info__ = \((\d+), (\d+), (\d+)\)$", text, re.M)
+    current = re.findall(
+        r"^__version_info__ = \((\d+), (\d+), (\d+)\)$", text, re.M
+    )
     require(
         len(current) == 1 and wanted >= tuple(map(int, current[0])),
-        "Release must increase the package version or match prepared metadata.",
+        "Release must increase the package version "
+        "or match prepared metadata.",
     )
     if wanted == tuple(map(int, current[0])):
         return prepared_metadata_date(root, version)
@@ -290,7 +308,9 @@ def prepare_metadata(root, version, released):
         "Expected leading Unreleased heading.",
     )
     boundary = re.search(r"^\d+(?:\.\d+){2,3}\n=+\n", text, re.M)
-    require(boundary is not None, "Expected previous stable changelog section.")
+    require(
+        boundary is not None, "Expected previous stable changelog section."
+    )
     entries = text[len("Unreleased\n==========\n") : boundary.start()].strip()
     require(entries, "No Unreleased changelog entries.")
     require_notes(entries)
@@ -401,7 +421,8 @@ def prepare(directory, version):
     else:
         require(
             not retained,
-            "Signed state exists without its candidate; manual recovery required.",
+            "Signed state exists without its candidate; "
+            "manual recovery required.",
         )
         baseline = git("rev-parse", "HEAD")
         require(baseline == os.environ["GITHUB_SHA"], "Launch checkout moved.")
@@ -419,7 +440,9 @@ def prepare(directory, version):
             pypi(version) is None,
             "Release version is already published on PyPI.",
         )
-        check_version_order(version, ref, git("tag", "--list", "*-scylla").splitlines())
+        check_version_order(
+            version, ref, git("tag", "--list", "*-scylla").splitlines()
+        )
         released = date.today().isoformat()
         released = prepare_metadata(Path.cwd(), version, released)
         git(
@@ -450,7 +473,9 @@ def prepare(directory, version):
             env=candidate_env,
         )
         git("update-ref", CANDIDATE_REF, candidate)
-        git("bundle", "create", str(directory / "source.bundle"), CANDIDATE_REF)
+        git(
+            "bundle", "create", str(directory / "source.bundle"), CANDIDATE_REF
+        )
         info = dict(
             repository=REPOSITORY,
             run_id=os.environ["GITHUB_RUN_ID"],
@@ -483,7 +508,10 @@ def check_version_order(version, ref, tags):
             for tag in tags
             if re.fullmatch(r"\d+\.\d+\.\d+-scylla", tag)
             and tag != version + "-scylla"
-            and (ref == "refs/heads/master" or stable(tag[:-7])[:2] == wanted[:2])
+            and (
+                ref == "refs/heads/master"
+                or stable(tag[:-7])[:2] == wanted[:2]
+            )
         ),
         "Version must increase existing releases.",
     )
@@ -689,7 +717,8 @@ def verify_state(directory):
         "Retained candidate identity differs.",
     )
     require(
-        (directory / "publisher.asc").read_bytes() == signing.PUBLIC_KEY.read_bytes(),
+        (directory / "publisher.asc").read_bytes()
+        == signing.PUBLIC_KEY.read_bytes(),
         "Retained certificate differs from launch certificate.",
     )
     require(
@@ -708,7 +737,9 @@ def verify_state(directory):
     lines = manifest.read_text().splitlines()
     require(len(lines) == len(expected), "Incomplete checksum manifest.")
     manifest_paths = {Path(name).name: name for name in expected}
-    require(len(manifest_paths) == len(expected), "Duplicate checksum basename.")
+    require(
+        len(manifest_paths) == len(expected), "Duplicate checksum basename."
+    )
     seen = set()
     for line in lines:
         digest, separator, name = line.partition("  ")
@@ -725,7 +756,9 @@ def verify_state(directory):
     expected.add("SHA256SUMS")
     signed_files = expected - {"publisher.asc"}
     actual = {
-        p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()
+        p.relative_to(directory).as_posix()
+        for p in directory.rglob("*")
+        if p.is_file()
     }
     require(
         actual == expected | {name + ".asc" for name in signed_files}
@@ -755,12 +788,14 @@ def verify_state(directory):
         git("rev-parse", SIGNED_REF) == state["commit"]
         and git("rev-parse", SIGNED_REF + "^{tree}") == state["tree"]
         and git("rev-parse", SIGNED_REF + "^") == state["baseline"]
-        and git("rev-parse", "refs/tags/" + state["tag"]) == state["tag_object"],
+        and git("rev-parse", "refs/tags/" + state["tag"])
+        == state["tag_object"],
         "Retained signed history differs from tested candidate.",
     )
     for field in ("%an", "%cn"):
         require(
-            git("show", "-s", "--format=" + field, SIGNED_REF) == "ScyllaDB Publisher",
+            git("show", "-s", "--format=" + field, SIGNED_REF)
+            == "ScyllaDB Publisher",
             "Unexpected Git identity.",
         )
     for field in ("%ae", "%ce"):
@@ -801,13 +836,16 @@ def publisher_ready():
     )
     team = gh("orgs/scylladb/teams/python-driver-publisher")
     membership = gh(
-        "orgs/scylladb/teams/python-driver-publisher/memberships/scylladb-publisher"
+        "orgs/scylladb/teams/python-driver-publisher/"
+        "memberships/scylladb-publisher"
     )
     require(
         membership["state"] == "active",
         "Publisher must belong to its dedicated bypass team.",
     )
-    members = gh("orgs/scylladb/teams/python-driver-publisher/members?per_page=100")
+    members = gh(
+        "orgs/scylladb/teams/python-driver-publisher/members?per_page=100"
+    )
     require(
         [member["login"] for member in members] == ["scylladb-publisher"],
         "The publisher bypass team must contain only scylladb-publisher.",
@@ -827,7 +865,8 @@ def publisher_ready():
                 and actor["bypass_mode"] == "always"
                 for actor in ruleset["bypass_actors"]
             ),
-            "Configure the publisher-only team bypass before PyPI publication.",
+            "Configure the publisher-only team bypass "
+            "before PyPI publication.",
         )
 
 
@@ -852,8 +891,12 @@ def prepublish(directory, pending):
             "https://github.com/" + REPOSITORY + ".git", "*-scylla",
         )
         check_version_order(
-            state["version"], launch_ref(),
-            [line.split()[1].removeprefix("refs/tags/") for line in refs.splitlines()],
+            state["version"],
+            launch_ref(),
+            [
+                line.split()[1].removeprefix("refs/tags/")
+                for line in refs.splitlines()
+            ],
         )
     pending.mkdir(exist_ok=False)
     for name in missing:
@@ -993,7 +1036,10 @@ def github_release(directory, state):
             "PATCH",
             "--input",
             "-",
-            payload={"draft": False, "make_latest": "true" if make_latest else "false"},
+            payload={
+                "draft": False,
+                "make_latest": "true" if make_latest else "false",
+            },
         )
         existing = api(endpoint)
     require(

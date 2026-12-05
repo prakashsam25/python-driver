@@ -19,7 +19,8 @@ class PublicationTests(unittest.TestCase):
 
     @contextmanager
     def github(
-        self, published=False, immutable=True, partial=False, latest="3.29.13-scylla"
+        self, published=False, immutable=True, partial=False,
+        latest="3.29.13-scylla",
     ):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -126,7 +127,10 @@ class PublicationTests(unittest.TestCase):
             ("3.30.0-scylla", "false"),
             ("custom-release", "false"),
         ):
-            with self.subTest(latest=latest), self.github(latest=latest) as fixture:
+            with (
+                self.subTest(latest=latest),
+                self.github(latest=latest) as fixture,
+            ):
                 directory, state, existing, uploaded, events = fixture
                 release.github_release(directory, state)
                 payload = next(value for kind, value in events if kind == "gh")
@@ -209,7 +213,9 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual((pending / "a.whl").read_bytes(), b"original")
             output.assert_called_once_with(missing="true", commit="signed")
 
-    def test_conflicting_push_target_stops_before_upload_directory_exists(self):
+    def test_conflicting_push_target_stops_before_upload_directory_exists(
+        self,
+    ):
         with tempfile.TemporaryDirectory() as temp:
             pending = Path(temp) / "pending"
             with (
@@ -252,17 +258,22 @@ class PublicationTests(unittest.TestCase):
                     "commit": "signed", "tag_object": "tag",
                     "packages": {"a.whl": digest},
                 }
-                published = [{"filename": "a.whl", "digests": {"sha256": digest}}]
+                published = [
+                    {"filename": "a.whl", "digests": {"sha256": digest}}
+                ]
                 pending = directory / "pending"
                 with (
                     patch.object(release, "verify_state", return_value=state),
                     patch.object(release, "blockers"),
                     patch.object(release, "publisher_ready"),
                     patch.object(release, "check_push_target"),
-                    patch.object(release, "api", return_value={"enabled": True}),
+                    patch.object(
+                        release, "api", return_value={"enabled": True}
+                    ),
                     patch.object(release, "remote_ref", return_value=None),
                     patch.object(
-                        release, "pypi", return_value=published if uploaded else []
+                        release, "pypi",
+                        return_value=published if uploaded else [],
                     ),
                     patch.object(release, "launch_ref", return_value=ref),
                     patch.object(
@@ -393,7 +404,9 @@ class PublicationTests(unittest.TestCase):
             "tag_object": "signed-tag",
         }
         with (
-            patch.object(release, "gh", return_value={"login": "scylladb-publisher"}),
+            patch.object(
+                release, "gh", return_value={"login": "scylladb-publisher"}
+            ),
             patch.object(release, "launch_ref", return_value=ref),
             patch.object(release, "check_push_target") as check,
             patch.object(release, "remote_ref", return_value="signed-tag"),
