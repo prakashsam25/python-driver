@@ -704,16 +704,15 @@ def seal(validated, destination, rehearsal):
         git("bundle", "create", str(destination / "signed.bundle"),
             release.SIGNED_REF, "refs/tags/" + queue["tag"])
         shutil.copyfile(signing.PUBLIC_KEY, destination / "publisher.asc")
-        payload_paths = list(files(destination))
+        payloads = files(destination)
         require(
-            len({Path(name).name for name in payload_paths})
-            == len(payload_paths),
+            len({Path(name).name for name in payloads}) == len(payloads),
             "Release asset filenames must be unique before merging.",
         )
         (destination / "SHA256SUMS").write_text(
             "".join(
                 f"{value}  {Path(name).name}\n"
-                for name, value in files(destination).items()
+                for name, value in payloads.items()
             )
         )
         state = {

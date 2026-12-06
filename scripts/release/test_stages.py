@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -287,6 +288,9 @@ class StageTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    @unittest.skipUnless(
+        shutil.which("gpg") and shutil.which("git"), "GnuPG and Git required"
+    )
     def test_candidate_isolates_inherited_signing_credentials(self):
         inherited = {
             "RELEASE_GPG_PRIVATE_KEY_FILE": "/nonexistent/inherited-key",
@@ -306,6 +310,9 @@ class StageTests(unittest.TestCase):
             for key, value in inherited.items():
                 self.assertEqual(os.environ[key], value)
 
+    @unittest.skipUnless(
+        shutil.which("gpg") and shutil.which("git"), "GnuPG and Git required"
+    )
     def test_complete_validation_signing_and_partial_publication_recovery(
         self,
     ):
@@ -313,6 +320,18 @@ class StageTests(unittest.TestCase):
             signed = root / "signed"
             stages.seal(validated, signed, True)
             state = stages.verify_checkpoint(signed, True)
+            self.assertEqual(
+                (signed / "SHA256SUMS").read_text(),
+                "".join(
+                    f"{digest}  {Path(name).name}\n"
+                    for name, digest in sorted(state["payloads"].items())
+                    if name != "SHA256SUMS"
+                ),
+            )
+            self.assertEqual(
+                state["payloads"]["SHA256SUMS"],
+                stages.digest(signed / "SHA256SUMS"),
+            )
             self.assertEqual(
                 stages.git("rev-parse", state["commit"] + "^{tree}"),
                 state["tree"],
@@ -471,6 +490,9 @@ class StageTests(unittest.TestCase):
             self.assertEqual(planned["head"], queue["head"])
             self.assertEqual(planned["tree"], queue["tree"])
 
+    @unittest.skipUnless(
+        shutil.which("gpg") and shutil.which("git"), "GnuPG and Git required"
+    )
     def test_merge_preserves_exact_signed_commit_and_retry_checkpoint(self):
         with self.candidate() as (root, validated):
             signed = root / "signed"
@@ -599,6 +621,9 @@ class StageTests(unittest.TestCase):
                     stages.publication_ref(validated, True)
                 pushes.assert_not_called()
 
+    @unittest.skipUnless(
+        shutil.which("gpg") and shutil.which("git"), "GnuPG and Git required"
+    )
     def test_checkpoint_tampering_cannot_reach_publisher(self):
         with self.candidate() as (root, validated):
             signed = root / "signed"
@@ -620,6 +645,9 @@ class StageTests(unittest.TestCase):
             ):
                 stages.repository(False)
 
+    @unittest.skipUnless(
+        shutil.which("gpg") and shutil.which("git"), "GnuPG and Git required"
+    )
     def test_foreign_artifact_and_failed_producer_are_rejected(self):
         with self.candidate() as (root, validated):
             signed = root / "signed"
@@ -663,6 +691,9 @@ class StageTests(unittest.TestCase):
                     state,
                 )
 
+    @unittest.skipUnless(
+        shutil.which("gpg") and shutil.which("git"), "GnuPG and Git required"
+    )
     def test_fork_preflight_never_contacts_pypi_or_pushes(self):
         with self.candidate():
             with (patch.object(stages, "api", return_value={"enabled": True}),
@@ -811,7 +842,8 @@ class PublicationOrderingTests(unittest.TestCase):
             state = {
                 "packages": {"package.whl": "hash"},
                 "version": "3.29.14", "tag": "3.29.14-scylla",
-                "tag_object": "signed-tag", "target_ref": "refs/heads/branch-3.29",
+                "tag_object": "signed-tag",
+                "target_ref": "refs/heads/branch-3.29",
             }
             own_tag = "signed-tag refs/tags/3.29.14-scylla\n"
             with (
@@ -831,7 +863,9 @@ class PublicationOrderingTests(unittest.TestCase):
                 self.assertFalse(pending.exists())
                 git.return_value = own_tag + "new-line refs/tags/3.30.0-scylla"
                 stages.pending_pypi(root, pending)
-                self.assertEqual((pending / "package.whl").read_bytes(), b"validated")
+                self.assertEqual(
+                    (pending / "package.whl").read_bytes(), b"validated"
+                )
 
     def test_already_uploaded_packages_do_not_repeat_ordering_check(self):
         with (

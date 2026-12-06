@@ -320,6 +320,20 @@ class StagedWorkflowTests(unittest.TestCase):
                     self.assertIn("run-id: ${{ inputs.producer-run }}", source)
                     self.assert_publication_has_no_build_or_signing(source)
 
+    def test_production_pypi_staging_authenticates_github_blocker_check(self):
+        workflow = WORKFLOW.with_name("release-publish.yml")
+        with patch.object(sys.modules[__name__], "WORKFLOW", workflow):
+            source = job_source("pypi")
+            permissions = source.split("    permissions:\n", 1)[1].split(
+                "    steps:\n", 1
+            )[0]
+            self.assertIn("      issues: read\n", permissions)
+            pending = source.split(
+                "- name: Stage only missing production PyPI files", 1
+            )[1].split("\n      - uses:", 1)[0]
+            self.assertIn("GH_TOKEN: ${{ github.token }}", pending)
+            self.assertNotIn("secrets.PUBLISHER_TOKEN", pending)
+
     def test_release_docs_use_version_scoped_deployment_and_shared_lock(self):
         workflow = WORKFLOW.with_name("release-publish.yml")
         with patch.object(sys.modules[__name__], "WORKFLOW", workflow):
