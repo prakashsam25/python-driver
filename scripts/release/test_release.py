@@ -225,11 +225,23 @@ class MetadataTests(unittest.TestCase):
         for text in (
             "No unreleased entries",
             "Unreleased\n==========\n\n3.29.13\n=======\nOld\n",
+            "Unreleased\n==========\n\nBug Fixes\n---------\n*\n\n"
+            "3.29.13\n=======\nOld\n",
         ):
             with self.source() as root:
                 (root / "CHANGELOG.rst").write_text(text)
+                before = {
+                    p: p.read_bytes() for p in root.rglob("*") if p.is_file()
+                }
                 with self.assertRaises(release.Invalid):
                     release.prepare_metadata(root, "3.29.14", "2026-11-05")
+                self.assertEqual(before, {p: p.read_bytes() for p in before})
+                metadata_fixture(root)
+                release.prepare_metadata(root, "3.29.14", "2026-11-05")
+                self.assertEqual(
+                    release.prepared_metadata_date(root, "3.29.14"),
+                    "2026-11-05",
+                )
 
     def test_package_metadata_and_filename(self):
         with tempfile.TemporaryDirectory() as temp:

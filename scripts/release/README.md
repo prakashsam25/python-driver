@@ -43,7 +43,8 @@ publication until its publisher registration and branch bypass are configured.
    Deployment updates only that directory on the current `gh-pages` tree;
    other versions, `stable/`, branch docs, redirects and shared site files stay
    unchanged. Shared aliases and redirects remain the master docs publisher's
-   responsibility. Both publishers share the `docs-pages` deployment lock.
+   responsibility. Both publishers share the `docs-pages` deployment lock and
+   queue pending deployments instead of replacing them.
 
 Publisher preflight runs from trusted base-branch code in `release-publish.yml`,
 using the same workflow filename and environment as publication. PR CI dispatches
@@ -63,15 +64,35 @@ repository `python-driver`, workflow **`release-publish.yml`**, environment
 **`release`**. Keep `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, and `PUBLISHER_TOKEN` in
 that environment. An environment approval rule also applies to preflight jobs.
 Allow each maintained release branch in its deployment branch policies, plus
-the **tag** policy `release-publish-*` for publication. Create an active tag
-ruleset matching `refs/tags/release-publish-*` that restricts updates and
-deletions, with no bypass for the queue token. Leave tag creation allowed: the
-queue's `publish` job creates the ref using `GITHUB_TOKEN` after verifying its
-signed checkpoint. The publisher still requires a successful queue and the
+the **tag** policy `release-publish-*` for publication. Create two active tag
+rulesets matching `refs/tags/release-publish-*`:
+
+- Restrict creations, with an **Always** bypass only for the dedicated
+  `scylladb/python-driver-publisher` team containing `scylladb-publisher`.
+  Do not grant bypass to repository roles, other teams or `GITHUB_TOKEN`.
+- Restrict updates and deletions, with no bypass actors, including the publisher.
+
+The queue's approval-protected `publish` job uses `PUBLISHER_TOKEN` to create
+the ref after verifying its signed checkpoint. Other users and workflow tokens
+must be unable to create a matching tag, including one pointing at modified
+workflow code. Keep the publisher credential only in the protected `release`
+environment, and protect every allowed release branch before granting it that
+environment. This prevents untrusted tag revisions from accessing release
+secrets or the PyPI trusted publisher; helper checks and approval alone do not
+establish that boundary. The publisher also requires a successful queue and the
 original artifact ID, and its workflow SHA must equal the signed release SHA.
 Configure these policies before enabling the staged flow in production.
 All maintained release branches need these workflow/helper files; master supplies
 shared documentation tooling. Builds can target any prepared release branch.
+Legacy and staged publication share the `python-driver-release` concurrency
+group, so their GitHub Latest updates cannot race. Pending publications queue
+instead of replacing each other. Production landing and each tag, PyPI and
+GitHub publication step recheck open `release-blocker` issues, including retries
+after a delay. Before the first release-tag push and before uploading missing
+packages, publication rechecks version order against current remote release
+tags. It verifies an existing candidate tag against the retained signed tag
+object. Retries of an existing tag or fully uploaded packages can finish
+without repeating their respective ordering checks.
 
 ## Fork rehearsal
 
@@ -132,8 +153,11 @@ Local verification:
 
 ```sh
 python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
-actionlint .github/workflows/release-pr.yml .github/workflows/release-queue.yml .github/workflows/release-publish.yml
+actionlint -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/release-pr.yml .github/workflows/release-queue.yml .github/workflows/release-publish.yml
 ```
+
+The narrow ignore covers GitHub's supported `concurrency.queue` setting, which
+the pinned actionlint version does not recognize. Other syntax checks still run.
 
 The following documents the legacy entry point retained for migration.
 
@@ -378,7 +402,7 @@ docs remain gated. Keep the original artifacts throughout recovery.
 ```sh
 uv run pytest tests/unit/test_release_helpers.py
 python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
-actionlint .github/workflows/release.yml .github/workflows/release-matrix.yml
+actionlint -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/release.yml .github/workflows/release-matrix.yml
 ```
 
 The primary unit suite covers portable metadata and publication guards on the

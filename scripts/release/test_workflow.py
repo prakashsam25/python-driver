@@ -366,6 +366,29 @@ class StagedWorkflowTests(unittest.TestCase):
             self.assertIn('--ref "$RELEASE_REF"', source)
             self.assertNotIn("github.ref_name", source)
             self.assert_publication_has_no_build_or_signing(source)
+            self.assertIn(
+                "environment: ${{ inputs.rehearsal && "
+                "'release-rehearsal' || 'release' }}", source
+            )
+            creation = source.split(
+                "- name: Pin dispatch to a never-updated publication tag", 1
+            )[1].split("- name: Dispatch publisher", 1)[0]
+            self.assertIn(
+                "GH_TOKEN: ${{ inputs.rehearsal && "
+                "github.token || secrets.PUBLISHER_TOKEN }}", creation
+            )
+
+    def test_legacy_and_staged_publication_share_a_queue(self):
+        legacy = WORKFLOW.read_text()
+        staged = WORKFLOW.with_name("release-publish.yml").read_text()
+        self.assertIn("group: python-driver-release", legacy)
+        self.assertIn("|| 'python-driver-release'", staged)
+        for source in (legacy, staged):
+            concurrency = source.split("\nconcurrency:\n", 1)[1].split(
+                "\npermissions:", 1
+            )[0]
+            self.assertIn("queue: max", concurrency)
+            self.assertIn("cancel-in-progress: false", concurrency)
 
     def test_preflight_wait_is_separate_and_preserves_request_on_retry(self):
         for filename, requester in (

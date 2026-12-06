@@ -925,6 +925,17 @@ def land(directory, rehearsal):
     remote = git("ls-remote", "origin", state["target_ref"]).split()
     require(remote and remote[0] in (state["producer_sha"], state["commit"]),
             "Target branch differs; rerun queue validation, never force push.")
+    if remote[0] != state["commit"]:
+        pr = api(f"repos/{repo}/pulls/{state['pr']}")
+        require(
+            pr["state"] == "open"
+            and pr["head"]["repo"]["full_name"] == repo
+            and pr["head"]["sha"] == state["head"]
+            and "refs/heads/" + pr["base"]["ref"] == state["target_ref"],
+            "Release PR changed or closed; rerun queue validation.",
+        )
+        if not rehearsal:
+            release.blockers()
     # Release policy intentionally uses the publisher's branch-rules bypass
     # without checking PR reviews, code-owner or last-push approvals. CI checks
     # the PR head and merged tree; configured release-environment approval
@@ -938,14 +949,33 @@ def land(directory, rehearsal):
     output(commit=state["commit"])
 
 
+def check_publication_order(state):
+    """Reject an obsolete release without treating its retained tag as new."""
+    refs = git("ls-remote", "--tags", "--refs", "origin", "*-scylla")
+    tags = []
+    for line in refs.splitlines():
+        object_id, ref = line.split()
+        tag = ref.removeprefix("refs/tags/")
+        if tag == state["tag"]:
+            require(object_id == state["tag_object"],
+                    "Remote release tag conflicts.")
+        else:
+            tags.append(tag)
+    release.check_version_order(state["version"], state["target_ref"], tags)
+
+
 def publish_tag(directory, rehearsal):
     state = verify_checkpoint(directory, rehearsal)
     repo = repository(rehearsal)
+    if not rehearsal:
+        release.blockers()
     existing = git("ls-remote", "origin", "refs/tags/" + state["tag"]).split()
     require(
         not existing or existing[0] == state["tag_object"],
         "Existing release tag differs; never replace it.",
     )
+    if not rehearsal and not existing:
+        check_publication_order(state)
     authenticated_push(
         repo, "refs/tags/" + state["tag"] + ":refs/tags/" + state["tag"]
     )
@@ -1047,14 +1077,19 @@ def deploy_docs(directory):
 def publish_github(directory, rehearsal):
     state = verify_checkpoint(directory, rehearsal)
     release.REPOSITORY = repository(rehearsal)
+    if not rehearsal:
+        release.blockers()
     release.github_release(directory, state)
 
 
 def pending_pypi(directory, destination):
     state = verify_checkpoint(directory, False)
+    release.blockers()
     missing = release.missing_packages(
         state["packages"], release.pypi(state["version"])
     )
+    if missing:
+        check_publication_order(state)
     destination.mkdir(parents=True, exist_ok=False)
     for name in missing:
         shutil.copyfile(directory / "packages" / name, destination / name)

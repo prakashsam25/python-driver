@@ -294,12 +294,10 @@ def prepare_metadata(root, version, released):
     )
     if wanted == tuple(map(int, current[0])):
         return prepared_metadata_date(root, version)
-    init.write_text(
-        replace_once(
-            text,
-            r"^__version_info__ = .+$",
-            lambda m: "__version_info__ = " + str(wanted),
-        )
+    version_text = replace_once(
+        text,
+        r"^__version_info__ = .+$",
+        lambda m: "__version_info__ = " + str(wanted),
     )
     changelog = root / "CHANGELOG.rst"
     text = changelog.read_text()
@@ -318,6 +316,7 @@ def prepare_metadata(root, version, released):
         not re.search(r"^" + re.escape(version) + r"\n=+", text, re.M),
         "Release changelog section already exists.",
     )
+    init.write_text(version_text)
     changelog.write_text(
         "Unreleased\n==========\n\n"
         + version

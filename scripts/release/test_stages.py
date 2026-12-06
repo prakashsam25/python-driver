@@ -103,6 +103,7 @@ class PreflightRequestTests(unittest.TestCase):
                         "event": "workflow_dispatch",
                         "html_url": "https://github.com/run/456",
                     }
+                    return None
                 elif "/runs?" in path:
                     return {"workflow_runs": [workflow] if workflow else []}
                 else:
@@ -416,6 +417,7 @@ class StageTests(unittest.TestCase):
                 unrelated = docs / "_build/dirhtml/master/index.html"
                 unrelated.parent.mkdir()
                 unrelated.write_text("Unrelated documentation")
+                return None
 
             with patch.object(stages.subprocess, "run", side_effect=run):
                 stages.build_docs(
@@ -486,9 +488,21 @@ class StageTests(unittest.TestCase):
                 self.assertEqual(repo, stages.REHEARSAL)
                 stages.git("push", "--atomic", "origin", *refs)
 
-            with patch.object(stages, "authenticated_push", side_effect=push):
+            pr = {
+                "state": "open",
+                "head": {"sha": state["head"],
+                         "repo": {"full_name": stages.REHEARSAL}},
+                "base": {"ref": "master", "sha": "stale-pr-base"},
+            }
+            with (
+                patch.object(stages, "authenticated_push", side_effect=push),
+                patch.object(stages, "api", return_value=pr) as api,
+            ):
                 stages.land(signed, True)
                 stages.land(signed, True)
+                api.assert_called_once_with(
+                    f"repos/{stages.REHEARSAL}/pulls/{state['pr']}"
+                )
                 stages.publication_ref(signed, True)
                 stages.publication_ref(signed, True)
                 stages.publish_tag(signed, True)
@@ -686,6 +700,153 @@ class StageTests(unittest.TestCase):
                         root / "production",
                         False,
                     )
+
+
+class LandingTests(unittest.TestCase):
+    def test_changed_or_closed_pr_cannot_land(self):
+        original = {
+            "state": "open",
+            "head": {"sha": "head", "repo": {"full_name": stages.UPSTREAM}},
+            "base": {"ref": "master"},
+        }
+        changed = [
+            {**original, "state": "closed"},
+            {**original, "head": {**original["head"], "sha": "new-head"}},
+            {**original, "head": {"sha": "head", "repo": {
+                "full_name": "another/repository"}}},
+            {**original, "base": {"ref": "branch-other"}},
+        ]
+        state = {
+            "producer_run": "123", "producer_sha": "base",
+            "commit": "signed", "target_ref": "refs/heads/master",
+            "pr": 1, "head": "head",
+        }
+        with (
+            patch.dict(os.environ, GITHUB_REPOSITORY=stages.UPSTREAM,
+                       GITHUB_RUN_ID="123"),
+            patch.object(stages, "verify_checkpoint", return_value=state),
+            patch.object(stages, "git", return_value="base refs/heads/master"),
+            patch.object(stages, "authenticated_push") as push,
+            patch.object(stages.release, "blockers") as blockers,
+        ):
+            for pr in changed:
+                with self.subTest(pr=pr), patch.object(
+                    stages, "api", return_value=pr
+                ):
+                    with self.assertRaisesRegex(release.Invalid, "PR changed"):
+                        stages.land(Path("signed"), False)
+            push.assert_not_called()
+            blockers.assert_not_called()
+            with (
+                patch.object(stages, "api", return_value=original),
+                patch.object(stages.release, "blockers", side_effect=
+                             release.Invalid("Open release blockers")),
+            ):
+                with self.assertRaisesRegex(release.Invalid, "blockers"):
+                    stages.land(Path("signed"), False)
+            push.assert_not_called()
+
+
+class PublicationBlockerTests(unittest.TestCase):
+    def test_delayed_production_publication_rechecks_blockers(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.dict(os.environ, GITHUB_REPOSITORY=stages.UPSTREAM),
+            patch.object(stages, "verify_checkpoint", return_value={}),
+            patch.object(stages.release, "REPOSITORY", stages.UPSTREAM),
+            patch.object(stages.release, "blockers", side_effect=
+                         release.Invalid("Open release blockers")),
+            patch.object(stages, "git") as git,
+            patch.object(stages, "authenticated_push") as push,
+            patch.object(stages.release, "missing_packages") as packages,
+            patch.object(stages.release, "github_release") as github,
+        ):
+            root = Path(temporary)
+            for publish in (
+                lambda: stages.publish_tag(root, False),
+                lambda: stages.pending_pypi(root, root / "pending"),
+                lambda: stages.publish_github(root, False),
+            ):
+                with self.subTest(publish=publish):
+                    with self.assertRaisesRegex(release.Invalid, "blockers"):
+                        publish()
+            git.assert_not_called()
+            push.assert_not_called()
+            packages.assert_not_called()
+            github.assert_not_called()
+            self.assertFalse((root / "pending").exists())
+
+
+class PublicationOrderingTests(unittest.TestCase):
+    def test_ordering_precedes_first_tag_push_but_preserves_existing_tag(self):
+        state = {
+            "version": "3.29.14", "tag": "3.29.14-scylla",
+            "tag_object": "signed-tag", "target_ref": "refs/heads/branch-3.29",
+        }
+        with (
+            patch.dict(os.environ, GITHUB_REPOSITORY=stages.UPSTREAM),
+            patch.object(stages, "verify_checkpoint", return_value=state),
+            patch.object(stages.release, "blockers"),
+            patch.object(stages, "git", side_effect=[
+                "", "newer refs/tags/3.29.15-scylla",
+            ]) as git,
+            patch.object(stages, "authenticated_push") as push,
+        ):
+            with self.assertRaisesRegex(release.Invalid, "increase"):
+                stages.publish_tag(Path("signed"), False)
+            push.assert_not_called()
+            git.reset_mock(side_effect=True)
+            git.return_value = "signed-tag refs/tags/3.29.14-scylla"
+            stages.publish_tag(Path("signed"), False)
+            git.assert_called_once_with(
+                "ls-remote", "origin", "refs/tags/3.29.14-scylla"
+            )
+            push.assert_called_once()
+
+    def test_pending_upload_checks_current_tags_except_its_signed_tag(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "packages").mkdir()
+            (root / "packages/package.whl").write_bytes(b"validated")
+            state = {
+                "packages": {"package.whl": "hash"},
+                "version": "3.29.14", "tag": "3.29.14-scylla",
+                "tag_object": "signed-tag", "target_ref": "refs/heads/branch-3.29",
+            }
+            own_tag = "signed-tag refs/tags/3.29.14-scylla\n"
+            with (
+                patch.object(stages, "verify_checkpoint", return_value=state),
+                patch.object(stages.release, "blockers"),
+                patch.object(stages.release, "pypi", return_value=None),
+                patch.object(stages, "git") as git,
+            ):
+                pending = root / "pending"
+                git.return_value = own_tag + "new-tag refs/tags/3.29.15-scylla"
+                with self.assertRaisesRegex(release.Invalid, "increase"):
+                    stages.pending_pypi(root, pending)
+                self.assertFalse(pending.exists())
+                git.return_value = own_tag.replace("signed-tag", "wrong-tag")
+                with self.assertRaisesRegex(release.Invalid, "tag conflicts"):
+                    stages.pending_pypi(root, pending)
+                self.assertFalse(pending.exists())
+                git.return_value = own_tag + "new-line refs/tags/3.30.0-scylla"
+                stages.pending_pypi(root, pending)
+                self.assertEqual((pending / "package.whl").read_bytes(), b"validated")
+
+    def test_already_uploaded_packages_do_not_repeat_ordering_check(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(stages, "verify_checkpoint", return_value={
+                "packages": {"package.whl": "hash"}, "version": "3.29.14",
+            }),
+            patch.object(stages.release, "blockers"),
+            patch.object(stages.release, "pypi", return_value=[{
+                "filename": "package.whl", "digests": {"sha256": "hash"},
+            }]),
+            patch.object(stages, "git") as git,
+        ):
+            stages.pending_pypi(Path(temporary), Path(temporary) / "pending")
+            git.assert_not_called()
 
 
 class DocsArchiveTests(unittest.TestCase):

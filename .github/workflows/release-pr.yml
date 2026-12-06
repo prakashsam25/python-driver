@@ -31,7 +31,8 @@ jobs:
           python3 scripts/release/stages.py pr
           python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
       - name: Validate workflow syntax
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/release-pr.yml .github/workflows/release-queue.yml .github/workflows/release-publish.yml
+        # actionlint 1.7.7 predates GitHub's concurrency.queue setting.
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/release-pr.yml .github/workflows/release-queue.yml .github/workflows/release-publish.yml
       - name: Export PR merge candidate for platform tests
         id: candidate
         run: python3 scripts/release/stages.py pr-candidate --output "$RUNNER_TEMP/candidate"

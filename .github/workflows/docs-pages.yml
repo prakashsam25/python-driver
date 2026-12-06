@@ -23,6 +23,7 @@ jobs:
     if: github.event_name != 'push' || github.actor != 'scylladb-publisher'
     concurrency:
       group: docs-pages
+      queue: max
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20

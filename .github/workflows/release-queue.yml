@@ -324,6 +324,7 @@ jobs:
     if: ${{ !cancelled() && needs.finalize.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment: ${{ inputs.rehearsal && 'release-rehearsal' || 'release' }}
     permissions:
       contents: write
       actions: write
@@ -342,7 +343,7 @@ jobs:
       - name: Pin dispatch to a never-updated publication tag
         id: publication
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ inputs.rehearsal && github.token || secrets.PUBLISHER_TOKEN }}
           REHEARSAL: ${{ inputs.rehearsal }}
         run: |
           args=()

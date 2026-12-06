@@ -36,7 +36,8 @@ on:
         default: false
 
 concurrency:
-  group: ${{ inputs.preflight-only && format('release-preflight-{0}', github.run_id) || 'staged-python-driver-publication' }}
+  group: ${{ inputs.preflight-only && format('release-preflight-{0}', github.run_id) || 'python-driver-release' }}
+  queue: max
   cancel-in-progress: false
 
 permissions:
@@ -214,6 +215,7 @@ jobs:
     needs: github
     concurrency:
       group: docs-pages
+      queue: max
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
